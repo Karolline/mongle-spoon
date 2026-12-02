@@ -24,6 +24,7 @@ jobs:
     name: Promote to prod
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       deployments: write
     steps:
       # Pin the tag to a digest now, so a main push during this run can't
@@ -32,6 +33,7 @@ jobs:
         id: image
         env:
           TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           ref="$IMAGE:${TAG:-dev}"
           digest=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')
@@ -39,6 +41,16 @@ jobs:
           if [ -z "$commit" ] || [ "$commit" = "<no value>" ]; then
             echo "::error::$ref has no org.opencontainers.image.revision label, so its commit is unknown."
             exit 1
+          fi
+          # With no tag, refuse a dev image that isn't the latest main commit:
+          # main's CI is still building it (or failed), and promoting now would
+          # send the previous commit to prod without anyone noticing.
+          if [ -z "$TAG" ]; then
+            main=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+            if [ "$commit" != "$main" ]; then
+              echo "::error::The dev image is ${commit::7}, but main is ${main::7}. main's CI hasn't finished building ${main::7} (or failed). Wait for the CI run named after that commit (not the \"Release vX.Y.Z: tag the image\" run) and try again, or enter a tag (sha-<commit> or vX.Y.Z) to promote a specific image."
+              exit 1
+            fi
           fi
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
